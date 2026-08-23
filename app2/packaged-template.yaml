@@ -1,0 +1,337 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: "Static website hosting for AWS Service Detective (v1) — a single-page\
+  \ S3 bucket configured for public website hosting.\n"
+Parameters:
+  BucketName:
+    Type: String
+    Description: "Globally unique S3 bucket name (lowercase, no underscores). Example:\
+      \ aws-service-detective-amudha-2026\n"
+  IndexDocument:
+    Type: String
+    Default: aws-service-detective.html
+    Description: The HTML file served as the site's index/root object.
+  BedrockModelId:
+    Type: String
+    Default: us.anthropic.claude-sonnet-4-6
+    Description: "Bedrock inference profile ID used to generate the daily challenge.\
+      \ Newer models (like this one) require an inference profile — a bare foundation-model\
+      \ ID isn't invokable on-demand and returns a ValidationException. Serverless\
+      \ models are auto-enabled per account/region as of Sep 2025 — no manual \"Model\
+      \ access\" step needed.\n"
+  BedrockBaseModelId:
+    Type: String
+    Default: anthropic.claude-sonnet-4-6
+    Description: "Same model as BedrockModelId but without the region prefix (e.g.\
+      \ \"us.\"). Used to grant invoke permission on the underlying foundation models\
+      \ that the inference profile may route to.\n"
+  DailyScheduleExpression:
+    Type: String
+    Default: cron(0 6 * * ? *)
+    Description: "When the agent runs, in EventBridge Scheduler cron syntax (UTC).\
+      \ Default is 06:00 UTC daily.\n"
+  AlertEmail:
+    Type: String
+    Description: "Email address to notify if the daily agent Lambda errors out (e.g.\
+      \ a Bedrock or validation failure). You'll get a confirmation email from SNS\
+      \ after deploy — you must click it once for alerts to start arriving.\n"
+Resources:
+  WebsiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName:
+        Ref: BucketName
+      AccessControl: Private
+      OwnershipControls:
+        Rules:
+        - ObjectOwnership: BucketOwnerPreferred
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        IgnorePublicAcls: false
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+      WebsiteConfiguration:
+        IndexDocument:
+          Ref: IndexDocument
+        ErrorDocument:
+          Ref: IndexDocument
+  WebsiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: WebsiteBucket
+    Properties:
+      Bucket:
+        Ref: WebsiteBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Sid: PublicReadGetObject
+          Effect: Allow
+          Principal: '*'
+          Action: s3:GetObject
+          Resource:
+            Fn::Sub: arn:aws:s3:::${WebsiteBucket}/*
+  ChallengeAgentExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: lambda.amazonaws.com
+          Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+      - PolicyName: InvokeBedrockAndWriteChallenge
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Sid: InvokeBedrockInferenceProfile
+            Effect: Allow
+            Action: bedrock:InvokeModel
+            Resource:
+            - Fn::Sub: arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}
+            - Fn::Sub: arn:aws:bedrock:us-east-1::foundation-model/${BedrockBaseModelId}
+            - Fn::Sub: arn:aws:bedrock:us-east-2::foundation-model/${BedrockBaseModelId}
+            - Fn::Sub: arn:aws:bedrock:us-west-2::foundation-model/${BedrockBaseModelId}
+          - Sid: ReadWriteChallengeData
+            Effect: Allow
+            Action:
+            - s3:GetObject
+            - s3:PutObject
+            Resource:
+              Fn::Sub: arn:aws:s3:::${WebsiteBucket}/data/*
+  ChallengeAgentFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName:
+        Fn::Sub: ${AWS::StackName}-challenge-agent
+      Runtime: python3.12
+      Handler: lambda_function.handler
+      Role:
+        Fn::GetAtt:
+        - ChallengeAgentExecutionRole
+        - Arn
+      Timeout: 60
+      MemorySize: 256
+      Environment:
+        Variables:
+          BUCKET_NAME:
+            Ref: WebsiteBucket
+          OBJECT_KEY: data/todays-challenge.json
+          HISTORY_KEY: data/history.json
+          PERFORMANCE_KEY: data/performance.json
+          ARCHIVE_PREFIX: data/archive/
+          MODEL_ID:
+            Ref: BedrockModelId
+          LOOKBACK_DAYS: '5'
+          HISTORY_MAX: '30'
+      Code:
+        S3Bucket: detective-artifacts-1787370476
+        S3Key: 09c1e18dcd2396c28f09142df9a54e7c
+  SchedulerExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: scheduler.amazonaws.com
+          Action: sts:AssumeRole
+      Policies:
+      - PolicyName: InvokeChallengeAgent
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource:
+              Fn::GetAtt:
+              - ChallengeAgentFunction
+              - Arn
+  DailyChallengeSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name:
+        Fn::Sub: ${AWS::StackName}-daily-challenge
+      Description: Triggers the Bedrock agent to generate a new AWS Service Detective
+        challenge
+      ScheduleExpression:
+        Ref: DailyScheduleExpression
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn:
+          Fn::GetAtt:
+          - ChallengeAgentFunction
+          - Arn
+        RoleArn:
+          Fn::GetAtt:
+          - SchedulerExecutionRole
+          - Arn
+  AgentAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName:
+        Fn::Sub: ${AWS::StackName}-agent-alerts
+      DisplayName: AWS Service Detective — Agent Alerts
+  AgentAlertSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn:
+        Ref: AgentAlertTopic
+      Protocol: email
+      Endpoint:
+        Ref: AlertEmail
+  AgentErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName:
+        Fn::Sub: ${AWS::StackName}-agent-error
+      AlarmDescription: "Fires if the daily Daily-Mystery agent Lambda throws an error\
+        \ (Bedrock failure, validation failure, S3 failure, etc). The function only\
+        \ runs once a day, so this checks a 24h window.\n"
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+      - Name: FunctionName
+        Value:
+          Ref: ChallengeAgentFunction
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+      - Ref: AgentAlertTopic
+      OKActions:
+      - Ref: AgentAlertTopic
+  RecordResultExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: lambda.amazonaws.com
+          Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+      - PolicyName: ReadWritePerformanceData
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - s3:GetObject
+            - s3:PutObject
+            Resource:
+              Fn::Sub: arn:aws:s3:::${WebsiteBucket}/data/*
+  RecordResultFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName:
+        Fn::Sub: ${AWS::StackName}-record-result
+      Runtime: python3.12
+      Handler: record_result.handler
+      Role:
+        Fn::GetAtt:
+        - RecordResultExecutionRole
+        - Arn
+      Timeout: 15
+      MemorySize: 128
+      Environment:
+        Variables:
+          BUCKET_NAME:
+            Ref: WebsiteBucket
+          PERFORMANCE_KEY: data/performance.json
+          PERFORMANCE_MAX: '30'
+      Code:
+        S3Bucket: detective-artifacts-1787370476
+        S3Key: 7d13219e657b828acb66b04de6abaa8a
+  ResultApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name:
+        Fn::Sub: ${AWS::StackName}-result-api
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins:
+        - '*'
+        AllowMethods:
+        - POST
+        - OPTIONS
+        AllowHeaders:
+        - Content-Type
+  ResultApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId:
+        Ref: ResultApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri:
+        Fn::GetAtt:
+        - RecordResultFunction
+        - Arn
+      PayloadFormatVersion: '2.0'
+  ResultApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Ref: ResultApi
+      RouteKey: POST /result
+      Target:
+        Fn::Sub: integrations/${ResultApiIntegration}
+  ResultApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId:
+        Ref: ResultApi
+      StageName: $default
+      AutoDeploy: true
+  ResultApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName:
+        Ref: RecordResultFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn:
+        Fn::Sub: arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ResultApi}/*/*/result
+Outputs:
+  BucketName:
+    Description: Name of the deployed S3 bucket
+    Value:
+      Ref: WebsiteBucket
+  WebsiteURL:
+    Description: URL to play the game
+    Value:
+      Fn::Sub: http://${WebsiteBucket}.s3-website-${AWS::Region}.amazonaws.com/${IndexDocument}
+  BucketWebsiteEndpoint:
+    Description: Raw S3 website endpoint (root)
+    Value:
+      Fn::GetAtt:
+      - WebsiteBucket
+      - WebsiteURL
+  ChallengeAgentFunctionName:
+    Description: Lambda function that generates the daily challenge
+    Value:
+      Ref: ChallengeAgentFunction
+  DailyScheduleName:
+    Description: EventBridge Scheduler rule driving the agent
+    Value:
+      Ref: DailyChallengeSchedule
+  AlertTopicArn:
+    Description: SNS topic that emails you if the daily agent run fails
+    Value:
+      Ref: AgentAlertTopic
+  ResultApiEndpoint:
+    Description: "POST here with {date, difficulty, solved, cluesUsed} after each\
+      \ mystery. Paste this into aws-service-detective.html in place of API_ENDPOINT_PLACEHOLDER.\n"
+    Value:
+      Fn::Sub: https://${ResultApi}.execute-api.${AWS::Region}.amazonaws.com/result

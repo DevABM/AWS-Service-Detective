@@ -5,8 +5,10 @@ The concept is simple: read the clues, identify the AWS service, and crack the c
 
 The game presents three difficulty levels:
 
-🟢 Easy — foundational AWS services
+🟢 Easy — foundational AWS services 
+
 🟡 Medium — services commonly encountered when building and deploying workloads
+
 🔴 Hard — specialized services for more experienced AWS learners
 
 Each level contains 10 cases. Every case provides up to three clues about an AWS service. The earlier the player identifies the service, the more points they earn.
