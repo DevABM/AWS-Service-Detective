@@ -127,8 +127,8 @@ Resources:
           LOOKBACK_DAYS: '5'
           HISTORY_MAX: '30'
       Code:
-        S3Bucket: detective-artifacts-1787370476
-        S3Key: 09c1e18dcd2396c28f09142df9a54e7c
+        S3Bucket: detective-artifacts-1788047971
+        S3Key: afbab2668d6410b141fc759076c01d67
   SchedulerExecutionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -252,8 +252,8 @@ Resources:
           PERFORMANCE_KEY: data/performance.json
           PERFORMANCE_MAX: '30'
       Code:
-        S3Bucket: detective-artifacts-1787370476
-        S3Key: 7d13219e657b828acb66b04de6abaa8a
+        S3Bucket: detective-artifacts-1788047971
+        S3Key: 622e52d81edc5fa68d79bd0c0d3bdd05
   ResultApi:
     Type: AWS::ApiGatewayV2::Api
     Properties:
@@ -264,10 +264,12 @@ Resources:
         AllowOrigins:
         - '*'
         AllowMethods:
+        - GET
         - POST
         - OPTIONS
         AllowHeaders:
         - Content-Type
+        - Authorization
   ResultApiIntegration:
     Type: AWS::ApiGatewayV2::Integration
     Properties:
@@ -303,6 +305,202 @@ Resources:
       Principal: apigateway.amazonaws.com
       SourceArn:
         Fn::Sub: arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ResultApi}/*/*/result
+  LeaderboardTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: ${AWS::StackName}-leaderboard
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: userId
+        AttributeType: S
+      KeySchema:
+      - AttributeName: userId
+        KeyType: HASH
+  PreSignUpExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: lambda.amazonaws.com
+          Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+  PreSignUpFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName:
+        Fn::Sub: ${AWS::StackName}-presignup-autoconfirm
+      Runtime: python3.12
+      Handler: index.handler
+      Role:
+        Fn::GetAtt:
+        - PreSignUpExecutionRole
+        - Arn
+      Timeout: 5
+      Code:
+        ZipFile: "def handler(event, context):\n    event['response']['autoConfirmUser']\
+          \ = True\n    event['response']['autoVerifyEmail'] = True\n    return event\n"
+  PreSignUpInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName:
+        Ref: PreSignUpFunction
+      Action: lambda:InvokeFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn:
+        Fn::GetAtt:
+        - UserPool
+        - Arn
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName:
+        Fn::Sub: ${AWS::StackName}-users
+      UsernameAttributes:
+      - email
+      AutoVerifiedAttributes:
+      - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireUppercase: false
+          RequireNumbers: true
+          RequireSymbols: false
+      LambdaConfig:
+        PreSignUp:
+          Fn::GetAtt:
+          - PreSignUpFunction
+          - Arn
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId:
+        Ref: UserPool
+      ClientName:
+        Fn::Sub: ${AWS::StackName}-web-client
+      GenerateSecret: false
+      ExplicitAuthFlows:
+      - ALLOW_USER_PASSWORD_AUTH
+      - ALLOW_REFRESH_TOKEN_AUTH
+      ReadAttributes:
+      - email
+      - nickname
+      WriteAttributes:
+      - email
+      - nickname
+  CognitoAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId:
+        Ref: ResultApi
+      AuthorizerType: JWT
+      IdentitySource:
+      - $request.header.Authorization
+      Name: CognitoJwtAuthorizer
+      JwtConfiguration:
+        Audience:
+        - Ref: UserPoolClient
+        Issuer:
+          Fn::Sub: https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+  ScoreboardExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: lambda.amazonaws.com
+          Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+      - PolicyName: ReadWriteLeaderboard
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - dynamodb:GetItem
+            - dynamodb:PutItem
+            - dynamodb:Scan
+            Resource:
+              Fn::GetAtt:
+              - LeaderboardTable
+              - Arn
+  ScoreboardFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName:
+        Fn::Sub: ${AWS::StackName}-scoreboard
+      Runtime: python3.12
+      Handler: scoreboard.handler
+      Role:
+        Fn::GetAtt:
+        - ScoreboardExecutionRole
+        - Arn
+      Timeout: 15
+      MemorySize: 128
+      Environment:
+        Variables:
+          TABLE_NAME:
+            Ref: LeaderboardTable
+      Code:
+        S3Bucket: detective-artifacts-1788047971
+        S3Key: f8733cbd9d1733a8d2699bed0c9bd011
+  ScoreApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId:
+        Ref: ResultApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri:
+        Fn::GetAtt:
+        - ScoreboardFunction
+        - Arn
+      PayloadFormatVersion: '2.0'
+  ScoreApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Ref: ResultApi
+      RouteKey: POST /score
+      Target:
+        Fn::Sub: integrations/${ScoreApiIntegration}
+      AuthorizationType: JWT
+      AuthorizerId:
+        Ref: CognitoAuthorizer
+  LeaderboardApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Ref: ResultApi
+      RouteKey: GET /leaderboard
+      Target:
+        Fn::Sub: integrations/${ScoreApiIntegration}
+  ScoreApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName:
+        Ref: ScoreboardFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn:
+        Fn::Sub: arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ResultApi}/*/*/score
+  LeaderboardApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName:
+        Ref: ScoreboardFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn:
+        Fn::Sub: arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ResultApi}/*/*/leaderboard
 Outputs:
   BucketName:
     Description: Name of the deployed S3 bucket
@@ -330,8 +528,18 @@ Outputs:
     Description: SNS topic that emails you if the daily agent run fails
     Value:
       Ref: AgentAlertTopic
-  ResultApiEndpoint:
-    Description: "POST here with {date, difficulty, solved, cluesUsed} after each\
-      \ mystery. Paste this into aws-service-detective.html in place of API_ENDPOINT_PLACEHOLDER.\n"
+  ApiBaseUrl:
+    Description: "Base URL for the game's API. Paste this into aws-service-detective.html\
+      \ in place of API_BASE_PLACEHOLDER. The frontend appends /result, /score, and\
+      \ /leaderboard itself.\n"
     Value:
-      Fn::Sub: https://${ResultApi}.execute-api.${AWS::Region}.amazonaws.com/result
+      Fn::Sub: https://${ResultApi}.execute-api.${AWS::Region}.amazonaws.com
+  UserPoolClientId:
+    Description: "Cognito App Client ID. Paste this into aws-service-detective.html\
+      \ in place of COGNITO_CLIENT_ID_PLACEHOLDER.\n"
+    Value:
+      Ref: UserPoolClient
+  UserPoolId:
+    Description: Cognito User Pool ID (useful for the console, not needed by the frontend)
+    Value:
+      Ref: UserPool

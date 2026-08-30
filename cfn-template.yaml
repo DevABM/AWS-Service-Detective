@@ -1,0 +1,519 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  Static website hosting for AWS Service Detective (v1) — a single-page S3 bucket configured for public website hosting.
+
+Parameters:
+  BucketName:
+    Type: String
+    Description: |
+      Globally unique S3 bucket name (lowercase, no underscores). Example: aws-service-detective-amudha-2026
+  IndexDocument:
+    Type: String
+    Default: aws-service-detective.html
+    Description: The HTML file served as the site's index/root object.
+  BedrockModelId:
+    Type: String
+    Default: us.anthropic.claude-sonnet-4-6
+    Description: |
+      Bedrock inference profile ID used to generate the daily challenge. Newer models (like this one) require an inference profile — a bare foundation-model ID isn't invokable on-demand and returns a ValidationException. Serverless models are auto-enabled per account/region as of Sep 2025 — no manual "Model access" step needed.
+  BedrockBaseModelId:
+    Type: String
+    Default: anthropic.claude-sonnet-4-6
+    Description: |
+      Same model as BedrockModelId but without the region prefix (e.g. "us."). Used to grant invoke permission on the underlying foundation models that the inference profile may route to.
+  DailyScheduleExpression:
+    Type: String
+    Default: cron(0 6 * * ? *)
+    Description: |
+      When the agent runs, in EventBridge Scheduler cron syntax (UTC). Default is 06:00 UTC daily.
+  AlertEmail:
+    Type: String
+    Description: |
+      Email address to notify if the daily agent Lambda errors out (e.g. a Bedrock or validation failure). You'll get a confirmation email from SNS after deploy — you must click it once for alerts to start arriving.
+
+Resources:
+
+  WebsiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref BucketName
+      AccessControl: Private
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerPreferred
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        IgnorePublicAcls: false
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+      WebsiteConfiguration:
+        IndexDocument: !Ref IndexDocument
+        ErrorDocument: !Ref IndexDocument
+
+  WebsiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: WebsiteBucket
+    Properties:
+      Bucket: !Ref WebsiteBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PublicReadGetObject
+            Effect: Allow
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub arn:aws:s3:::${WebsiteBucket}/*
+
+  # ---------------------------------------------------------------
+  # Agent: EventBridge Scheduler -> Lambda (calls Bedrock) -> S3
+  # ---------------------------------------------------------------
+
+  ChallengeAgentExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: InvokeBedrockAndWriteChallenge
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: InvokeBedrockInferenceProfile
+                Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource:
+                  - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}
+                  # Cross-region profiles route the request to underlying foundation
+                  # models in other US regions, so the role needs invoke rights there too.
+                  - !Sub arn:aws:bedrock:us-east-1::foundation-model/${BedrockBaseModelId}
+                  - !Sub arn:aws:bedrock:us-east-2::foundation-model/${BedrockBaseModelId}
+                  - !Sub arn:aws:bedrock:us-west-2::foundation-model/${BedrockBaseModelId}
+              - Sid: ReadWriteChallengeData
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub arn:aws:s3:::${WebsiteBucket}/data/*
+
+  ChallengeAgentFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-challenge-agent
+      Runtime: python3.12
+      Handler: lambda_function.handler
+      Role: !GetAtt ChallengeAgentExecutionRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      Environment:
+        Variables:
+          BUCKET_NAME: !Ref WebsiteBucket
+          OBJECT_KEY: data/todays-challenge.json
+          HISTORY_KEY: data/history.json
+          PERFORMANCE_KEY: data/performance.json
+          ARCHIVE_PREFIX: data/archive/
+          MODEL_ID: !Ref BedrockModelId
+          LOOKBACK_DAYS: '5'
+          HISTORY_MAX: '30'
+      # Local path: packaged and uploaded to S3 automatically by
+      # `aws cloudformation package` before deploy (see README instructions).
+      # The code file is too large for CloudFormation's inline ZipFile limit (4KB).
+      Code: lambda_function.py
+
+  SchedulerExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeChallengeAgent
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt ChallengeAgentFunction.Arn
+
+  DailyChallengeSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub ${AWS::StackName}-daily-challenge
+      Description: Triggers the Bedrock agent to generate a new AWS Service Detective
+        challenge
+      ScheduleExpression: !Ref DailyScheduleExpression
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt ChallengeAgentFunction.Arn
+        RoleArn: !GetAtt SchedulerExecutionRole.Arn
+
+  # ---------------------------------------------------------------
+  # Alerting: notify by email if the daily agent run errors out
+  # ---------------------------------------------------------------
+
+  AgentAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub ${AWS::StackName}-agent-alerts
+      DisplayName: AWS Service Detective — Agent Alerts
+
+  AgentAlertSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AgentAlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  AgentErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-agent-error
+      AlarmDescription: |
+        Fires if the daily Daily-Mystery agent Lambda throws an error (Bedrock failure, validation failure, S3 failure, etc). The function only runs once a day, so this checks a 24h window.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ChallengeAgentFunction
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AgentAlertTopic
+      OKActions:
+        - !Ref AgentAlertTopic
+
+  # ---------------------------------------------------------------
+  # Adaptive difficulty: browser -> API Gateway -> Lambda -> S3
+  # Records whether each daily mystery was solved and on which clue,
+  # so tomorrow's agent run can step difficulty up or down.
+  # ---------------------------------------------------------------
+
+  RecordResultExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ReadWritePerformanceData
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub arn:aws:s3:::${WebsiteBucket}/data/*
+
+  RecordResultFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-record-result
+      Runtime: python3.12
+      Handler: record_result.handler
+      Role: !GetAtt RecordResultExecutionRole.Arn
+      Timeout: 15
+      MemorySize: 128
+      Environment:
+        Variables:
+          BUCKET_NAME: !Ref WebsiteBucket
+          PERFORMANCE_KEY: data/performance.json
+          PERFORMANCE_MAX: '30'
+      Code: record_result.py
+
+  ResultApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub ${AWS::StackName}-result-api
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins:
+          - '*'
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+
+  ResultApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ResultApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt RecordResultFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  ResultApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ResultApi
+      RouteKey: POST /result
+      Target: !Sub integrations/${ResultApiIntegration}
+
+  ResultApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref ResultApi
+      StageName: $default
+      AutoDeploy: true
+
+  ResultApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref RecordResultFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ResultApi}/*/*/result
+
+  # ---------------------------------------------------------------
+  # Leaderboard: nickname + best score, no login.
+  # Same HTTP API, two new routes, backed by DynamoDB.
+  # ---------------------------------------------------------------
+
+  LeaderboardTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${AWS::StackName}-leaderboard
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+
+  # ---------------------------------------------------------------
+  # Real accounts: Cognito User Pool, called directly from the browser
+  # via fetch() — no SDK, no hosted UI, no build step.
+  #
+  # Trade-off, on purpose: PreSignUpFunction auto-confirms every new
+  # user and auto-verifies their email without sending a verification
+  # code. That skips building a "confirm your email" UI, but it also
+  # means email addresses are NOT actually verified. Acceptable for a
+  # game leaderboard; do not reuse this pattern anywhere that needs
+  # real identity assurance.
+  # ---------------------------------------------------------------
+
+  PreSignUpExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  PreSignUpFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-presignup-autoconfirm
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt PreSignUpExecutionRole.Arn
+      Timeout: 5
+      Code:
+        ZipFile: |
+          def handler(event, context):
+              event['response']['autoConfirmUser'] = True
+              event['response']['autoVerifyEmail'] = True
+              return event
+
+  PreSignUpInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref PreSignUpFunction
+      Action: lambda:InvokeFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub ${AWS::StackName}-users
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireUppercase: false
+          RequireNumbers: true
+          RequireSymbols: false
+      LambdaConfig:
+        PreSignUp: !GetAtt PreSignUpFunction.Arn
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub ${AWS::StackName}-web-client
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      ReadAttributes:
+        - email
+        - nickname
+      WriteAttributes:
+        - email
+        - nickname
+
+  CognitoAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref ResultApi
+      AuthorizerType: JWT
+      IdentitySource:
+        - $request.header.Authorization
+      Name: CognitoJwtAuthorizer
+      JwtConfiguration:
+        Audience:
+          - !Ref UserPoolClient
+        Issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+
+  ScoreboardExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ReadWriteLeaderboard
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:Scan
+                Resource: !GetAtt LeaderboardTable.Arn
+
+  ScoreboardFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-scoreboard
+      Runtime: python3.12
+      Handler: scoreboard.handler
+      Role: !GetAtt ScoreboardExecutionRole.Arn
+      Timeout: 15
+      MemorySize: 128
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref LeaderboardTable
+      Code: scoreboard.py
+
+  ScoreApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ResultApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ScoreboardFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  ScoreApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ResultApi
+      RouteKey: POST /score
+      Target: !Sub integrations/${ScoreApiIntegration}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref CognitoAuthorizer
+
+  LeaderboardApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ResultApi
+      RouteKey: GET /leaderboard
+      Target: !Sub integrations/${ScoreApiIntegration}
+
+  ScoreApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ScoreboardFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ResultApi}/*/*/score
+
+  LeaderboardApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ScoreboardFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ResultApi}/*/*/leaderboard
+
+Outputs:
+  BucketName:
+    Description: Name of the deployed S3 bucket
+    Value: !Ref WebsiteBucket
+
+  WebsiteURL:
+    Description: URL to play the game
+    Value: !Sub http://${WebsiteBucket}.s3-website-${AWS::Region}.amazonaws.com/${IndexDocument}
+
+  BucketWebsiteEndpoint:
+    Description: Raw S3 website endpoint (root)
+    Value: !GetAtt WebsiteBucket.WebsiteURL
+
+  ChallengeAgentFunctionName:
+    Description: Lambda function that generates the daily challenge
+    Value: !Ref ChallengeAgentFunction
+
+  DailyScheduleName:
+    Description: EventBridge Scheduler rule driving the agent
+    Value: !Ref DailyChallengeSchedule
+
+  AlertTopicArn:
+    Description: SNS topic that emails you if the daily agent run fails
+    Value: !Ref AgentAlertTopic
+
+  ApiBaseUrl:
+    Description: |
+      Base URL for the game's API. Paste this into aws-service-detective.html in place of API_BASE_PLACEHOLDER. The frontend appends /result, /score, and /leaderboard itself.
+    Value: !Sub https://${ResultApi}.execute-api.${AWS::Region}.amazonaws.com
+
+  UserPoolClientId:
+    Description: |
+      Cognito App Client ID. Paste this into aws-service-detective.html in place of COGNITO_CLIENT_ID_PLACEHOLDER.
+    Value: !Ref UserPoolClient
+
+  UserPoolId:
+    Description: Cognito User Pool ID (useful for the console, not needed by the frontend)
+    Value: !Ref UserPool

@@ -112,6 +112,60 @@
   }
   .home-copy b{color:var(--ink);}
 
+  .auth-box{
+    background:var(--paper-hi);
+    border:1px solid var(--folder-line);
+    border-radius:4px;
+    padding:14px 16px;
+    margin-bottom:20px;
+  }
+  .auth-tabs{ display:flex; gap:4px; margin-bottom:10px; }
+  .auth-tab{
+    font-family:'Courier New',monospace;
+    font-size:11px;
+    letter-spacing:.06em;
+    text-transform:uppercase;
+    padding:6px 12px;
+    border:1px solid var(--folder-line);
+    background:#fff;
+    color:var(--ink-soft);
+    cursor:pointer;
+    border-radius:2px;
+  }
+  .auth-tab.active{
+    background:var(--ink);
+    color:#fff;
+    border-color:var(--ink);
+  }
+  .auth-input{
+    display:block;
+    width:100%;
+    font-family:Georgia,serif;
+    font-size:13.5px;
+    padding:9px 10px;
+    margin-bottom:8px;
+    border:1px solid var(--folder-line);
+    border-radius:3px;
+    box-sizing:border-box;
+  }
+  .auth-submit-btn{ width:100%; padding:10px; font-size:12px; }
+  .auth-feedback{
+    font-family:'Courier New',monospace;
+    font-size:11px;
+    color:var(--ink-soft);
+    min-height:14px;
+    margin-top:6px;
+  }
+  .auth-feedback.ok{ color:var(--teal-dark); }
+  .auth-feedback.err{ color:var(--red-dark); }
+  #auth-signed-in{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    font-size:13.5px;
+    color:var(--ink);
+  }
+
   .level-row{
     display:grid;
     grid-template-columns:1fr 1fr 1fr;
@@ -182,6 +236,58 @@
     line-height:1.8;
   }
   .rules-box span{color:var(--amber-dark); font-weight:bold;}
+
+  .leaderboard-box{
+    margin-top:20px;
+    border-top:1px dashed var(--folder-line);
+    padding-top:16px;
+  }
+  .leaderboard-title{
+    font-family:'Courier New',monospace;
+    font-size:12px;
+    letter-spacing:.08em;
+    text-transform:uppercase;
+    color:var(--ink);
+    font-weight:bold;
+    margin-bottom:10px;
+  }
+  .leaderboard-list{
+    list-style:none;
+    margin:0;
+    padding:0;
+    counter-reset:rank;
+  }
+  .leaderboard-list li{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    padding:7px 4px;
+    font-size:13.5px;
+    border-bottom:1px solid rgba(0,0,0,.06);
+  }
+  .leaderboard-list li:last-child{ border-bottom:none; }
+  .leaderboard-list li:not(.leaderboard-empty)::before{
+    counter-increment:rank;
+    content:counter(rank) ".";
+    font-family:'Courier New',monospace;
+    font-weight:bold;
+    color:var(--amber-dark);
+    width:22px;
+    flex-shrink:0;
+  }
+  .leaderboard-name{ flex:1; padding:0 8px; }
+  .leaderboard-score{
+    font-family:'Courier New',monospace;
+    font-weight:bold;
+    color:var(--ink);
+  }
+  .leaderboard-empty{
+    color:var(--ink-soft);
+    font-size:12px;
+    font-style:italic;
+    justify-content:center !important;
+  }
+  .leaderboard-empty::before{ content:"" !important; }
 
   /* ---------- Screen: Game ---------- */
   #screen-game{ display:none; }
@@ -358,6 +464,15 @@
     margin-bottom:20px;
     font-weight:bold;
   }
+  .score-submit-feedback{
+    font-family:'Courier New',monospace;
+    font-size:11px;
+    color:var(--ink-soft);
+    min-height:14px;
+    margin-top:2px;
+  }
+  .score-submit-feedback.ok{ color:var(--teal-dark); }
+  .score-submit-feedback.err{ color:var(--red-dark); }
   .btn-row{
     display:flex;
     gap:12px;
@@ -404,6 +519,32 @@
   <!-- ===================== HOME / LEVEL SELECT ===================== -->
   <div id="screen-home" class="folder">
     <div class="pin"></div>
+
+    <div class="auth-box" id="auth-box">
+      <div id="auth-signed-out">
+        <div class="auth-tabs">
+          <button class="auth-tab active" id="tab-signin" type="button">Sign In</button>
+          <button class="auth-tab" id="tab-signup" type="button">Sign Up</button>
+        </div>
+        <div id="auth-signin-form">
+          <input type="email" id="signin-email" class="auth-input" placeholder="Email" autocomplete="email">
+          <input type="password" id="signin-password" class="auth-input" placeholder="Password" autocomplete="current-password">
+          <button class="btn primary auth-submit-btn" id="signin-btn" type="button">Sign In</button>
+        </div>
+        <div id="auth-signup-form" style="display:none;">
+          <input type="text" id="signup-nickname" class="auth-input" placeholder="Nickname (2-20 chars)" maxlength="20">
+          <input type="email" id="signup-email" class="auth-input" placeholder="Email" autocomplete="email">
+          <input type="password" id="signup-password" class="auth-input" placeholder="Password (min 8 chars, 1 number)" autocomplete="new-password">
+          <button class="btn primary auth-submit-btn" id="signup-btn" type="button">Create Account</button>
+        </div>
+        <div class="auth-feedback" id="auth-feedback"></div>
+      </div>
+      <div id="auth-signed-in" style="display:none;">
+        <span id="auth-welcome"></span>
+        <button class="btn ghost" id="signout-btn" type="button">Sign Out</button>
+      </div>
+    </div>
+
     <p class="home-copy">
       Ten AWS services are hiding in this file. Each one gets <b>up to three clues</b> —
       the earlier you name it, the more it's worth. Pick a difficulty to open the case.
@@ -432,6 +573,13 @@
     <div class="rules-box">
       <span>Clue 1</span> = 30 pts &nbsp;·&nbsp; <span>Clue 2</span> = 20 pts &nbsp;·&nbsp; <span>Clue 3</span> = 10 pts<br>
       Wrong guess reveals the next clue — keep guessing. 10 cases per file. Max score: 300.
+    </div>
+
+    <div class="leaderboard-box" id="leaderboard-box">
+      <div class="leaderboard-title">🏆 Top 5 Detectives</div>
+      <ol class="leaderboard-list" id="leaderboard-list">
+        <li class="leaderboard-empty">Loading leaderboard…</li>
+      </ol>
     </div>
   </div>
 
@@ -505,6 +653,12 @@
       <div class="final-score" id="final-score">0</div>
       <div class="final-max">out of 300 points</div>
       <div class="final-rank" id="final-rank">Rookie Detective</div>
+
+      <div class="score-submit-row" id="score-submit-row">
+        <button class="btn primary" id="submit-score-btn" style="width:100%;" disabled>Sign in to submit your score</button>
+        <div class="score-submit-feedback" id="score-submit-feedback"></div>
+      </div>
+
       <div class="btn-row">
         <button class="btn primary" id="play-again-btn">Play Again</button>
         <button class="btn ghost" id="home-btn">Return Home</button>
@@ -714,6 +868,9 @@
 
   const finalScoreEl = document.getElementById('final-score');
   const finalRankEl  = document.getElementById('final-rank');
+  const submitScoreBtn = document.getElementById('submit-score-btn');
+  const scoreSubmitFeedbackEl = document.getElementById('score-submit-feedback');
+  const leaderboardListEl = document.getElementById('leaderboard-list');
 
   // ---------------------------------------------------------------
   // Helpers
@@ -874,6 +1031,10 @@
     else if(pct >= 0.4) rank = 'Field Agent';
     else rank = 'Rookie Detective';
     finalRankEl.textContent = rank;
+
+    updateScoreSubmitButton();
+    scoreSubmitFeedbackEl.textContent = '';
+    scoreSubmitFeedbackEl.className = 'score-submit-feedback';
   }
 
   // ---------------------------------------------------------------
@@ -984,14 +1145,188 @@
   }
 
   // Set this after deploying the CloudFormation stack — copy the
-  // "ResultApiEndpoint" output value here. Until it's a real URL,
-  // result posting is skipped silently (gameplay still works fine).
-  const API_ENDPOINT = "";
+  // "ApiBaseUrl" output value here (no trailing slash). Until it's a
+  // real URL, API calls are skipped silently (gameplay still works fine).
+  const API_BASE = "https://1rmske33q6.execute-api.us-east-1.amazonaws.com";
+  const apiReady = API_BASE && API_BASE.indexOf("PLACEHOLDER") === -1;
+
+  // Set this after deploying — copy the "UserPoolClientId" output here.
+  const COGNITO_CLIENT_ID = "431uqtq58l5i9i0k09uut93vv0";
+  const cognitoReady = COGNITO_CLIENT_ID && COGNITO_CLIENT_ID.indexOf("PLACEHOLDER") === -1;
+  // Region is parsed out of API_BASE so there's only one URL to configure,
+  // not two — API Gateway and Cognito are deployed in the same region here.
+  const AWS_REGION = (API_BASE.match(/execute-api\.([a-z0-9-]+)\.amazonaws\.com/) || [])[1] || 'us-east-1';
+  const COGNITO_ENDPOINT = 'https://cognito-idp.' + AWS_REGION + '.amazonaws.com/';
+
+  // ---------------------------------------------------------------
+  // Accounts: talks to Cognito's public HTTPS API directly via fetch —
+  // no SDK needed. Tokens live in localStorage so a signed-in player
+  // stays signed in across visits.
+  // ---------------------------------------------------------------
+  const AUTH_STORAGE_KEY = 'asd_auth_tokens';
+
+  function cognitoRequest(target, body){
+    return fetch(COGNITO_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-amz-json-1.1',
+        'X-Amz-Target': 'AWSCognitoIdentityProviderService.' + target
+      },
+      body: JSON.stringify(body)
+    }).then(res => res.json().then(data => {
+      if(!res.ok) throw new Error(data.message || (data.__type || 'Request failed').split('#').pop());
+      return data;
+    }));
+  }
+
+  function decodeJwt(token){
+    try {
+      const b64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      const json = decodeURIComponent(
+        atob(b64).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join('')
+      );
+      return JSON.parse(json);
+    } catch(e){ return {}; }
+  }
+
+  function saveTokens(authResult, existingRefreshToken){
+    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({
+      idToken: authResult.IdToken,
+      refreshToken: authResult.RefreshToken || existingRefreshToken,
+      expiresAt: Date.now() + (authResult.ExpiresIn * 1000)
+    }));
+  }
+
+  function loadTokens(){
+    try { return JSON.parse(localStorage.getItem(AUTH_STORAGE_KEY)); } catch(e){ return null; }
+  }
+
+  function clearTokens(){ localStorage.removeItem(AUTH_STORAGE_KEY); }
+
+  function signUp(email, password, nickname){
+    return cognitoRequest('SignUp', {
+      ClientId: COGNITO_CLIENT_ID,
+      Username: email,
+      Password: password,
+      UserAttributes: [{ Name: 'email', Value: email }, { Name: 'nickname', Value: nickname }]
+    });
+  }
+
+  function signIn(email, password){
+    return cognitoRequest('InitiateAuth', {
+      AuthFlow: 'USER_PASSWORD_AUTH',
+      ClientId: COGNITO_CLIENT_ID,
+      AuthParameters: { USERNAME: email, PASSWORD: password }
+    }).then(data => { saveTokens(data.AuthenticationResult); return data; });
+  }
+
+  function refreshTokens(refreshToken){
+    return cognitoRequest('InitiateAuth', {
+      AuthFlow: 'REFRESH_TOKEN_AUTH',
+      ClientId: COGNITO_CLIENT_ID,
+      AuthParameters: { REFRESH_TOKEN: refreshToken }
+    }).then(data => {
+      saveTokens(data.AuthenticationResult, refreshToken);
+      return data.AuthenticationResult.IdToken;
+    });
+  }
+
+  // Returns a valid ID token, refreshing first if it's within a minute of
+  // expiring, or null if there's no session / the refresh itself fails.
+  function getValidIdToken(){
+    const tokens = loadTokens();
+    if(!tokens) return Promise.resolve(null);
+    if(Date.now() < tokens.expiresAt - 60000) return Promise.resolve(tokens.idToken);
+    return refreshTokens(tokens.refreshToken).catch(() => { clearTokens(); return null; });
+  }
+
+  function currentNickname(){
+    const tokens = loadTokens();
+    if(!tokens) return null;
+    const claims = decodeJwt(tokens.idToken);
+    return claims.nickname || (claims.email || '').split('@')[0] || 'Detective';
+  }
+
+  function updateAuthUI(){
+    const signedIn = !!loadTokens();
+    document.getElementById('auth-signed-out').style.display = signedIn ? 'none' : 'block';
+    document.getElementById('auth-signed-in').style.display = signedIn ? 'flex' : 'none';
+    if(signedIn){
+      document.getElementById('auth-welcome').textContent = 'Signed in as ' + currentNickname();
+    }
+    updateScoreSubmitButton();
+  }
+
+  function updateScoreSubmitButton(){
+    const signedIn = !!loadTokens();
+    submitScoreBtn.disabled = false;
+    submitScoreBtn.textContent = signedIn ? 'Submit to Leaderboard' : 'Sign in to submit your score';
+  }
+
+  document.getElementById('tab-signin').addEventListener('click', () => {
+    document.getElementById('tab-signin').classList.add('active');
+    document.getElementById('tab-signup').classList.remove('active');
+    document.getElementById('auth-signin-form').style.display = 'block';
+    document.getElementById('auth-signup-form').style.display = 'none';
+    document.getElementById('auth-feedback').textContent = '';
+  });
+  document.getElementById('tab-signup').addEventListener('click', () => {
+    document.getElementById('tab-signup').classList.add('active');
+    document.getElementById('tab-signin').classList.remove('active');
+    document.getElementById('auth-signup-form').style.display = 'block';
+    document.getElementById('auth-signin-form').style.display = 'none';
+    document.getElementById('auth-feedback').textContent = '';
+  });
+
+  document.getElementById('signup-btn').addEventListener('click', () => {
+    const feedback = document.getElementById('auth-feedback');
+    if(!cognitoReady){ feedback.textContent = 'Accounts are not configured yet.'; feedback.className = 'auth-feedback err'; return; }
+
+    const nickname = document.getElementById('signup-nickname').value.trim();
+    const email = document.getElementById('signup-email').value.trim();
+    const password = document.getElementById('signup-password').value;
+
+    if(nickname.length < 2 || nickname.length > 20){
+      feedback.textContent = 'Nickname must be 2-20 characters.'; feedback.className = 'auth-feedback err'; return;
+    }
+
+    feedback.textContent = 'Creating account…'; feedback.className = 'auth-feedback';
+    signUp(email, password, nickname)
+      .then(() => signIn(email, password))
+      .then(() => {
+        feedback.textContent = '';
+        updateAuthUI();
+        loadLeaderboard();
+      })
+      .catch(err => { feedback.textContent = err.message; feedback.className = 'auth-feedback err'; });
+  });
+
+  document.getElementById('signin-btn').addEventListener('click', () => {
+    const feedback = document.getElementById('auth-feedback');
+    if(!cognitoReady){ feedback.textContent = 'Accounts are not configured yet.'; feedback.className = 'auth-feedback err'; return; }
+
+    const email = document.getElementById('signin-email').value.trim();
+    const password = document.getElementById('signin-password').value;
+
+    feedback.textContent = 'Signing in…'; feedback.className = 'auth-feedback';
+    signIn(email, password)
+      .then(() => {
+        feedback.textContent = '';
+        updateAuthUI();
+        loadLeaderboard();
+      })
+      .catch(err => { feedback.textContent = err.message; feedback.className = 'auth-feedback err'; });
+  });
+
+  document.getElementById('signout-btn').addEventListener('click', () => {
+    clearTokens();
+    updateAuthUI();
+  });
 
   function postMysteryResult(solved, cluesUsed){
-    if(!API_ENDPOINT || API_ENDPOINT.indexOf("PLACEHOLDER") !== -1) return;
+    if(!apiReady) return;
     if(!mystery || !mystery.date) return;
-    fetch(API_ENDPOINT, {
+    fetch(API_BASE + "/result", {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1072,6 +1407,93 @@
     showScreen('screen-home');
   });
 
+  // ---------------------------------------------------------------
+  // Leaderboard: top 5 nicknames by best score, fetched on page load.
+  // ---------------------------------------------------------------
+  function loadLeaderboard(){
+    if(!apiReady){
+      leaderboardListEl.innerHTML = '<li class="leaderboard-empty">Leaderboard not configured yet.</li>';
+      return;
+    }
+    fetch(API_BASE + '/leaderboard', { cache: 'no-cache' })
+      .then(res => { if(!res.ok) throw new Error('bad response'); return res.json(); })
+      .then(data => {
+        const rows = (data && Array.isArray(data.leaderboard)) ? data.leaderboard : [];
+        if(rows.length === 0){
+          leaderboardListEl.innerHTML = '<li class="leaderboard-empty">No scores yet — be the first!</li>';
+          return;
+        }
+        leaderboardListEl.innerHTML = '';
+        rows.forEach(row => {
+          const li = document.createElement('li');
+          const name = document.createElement('span');
+          name.className = 'leaderboard-name';
+          name.textContent = row.nickname;
+          const score = document.createElement('span');
+          score.className = 'leaderboard-score';
+          score.textContent = row.score + ' pts';
+          li.appendChild(name);
+          li.appendChild(score);
+          leaderboardListEl.appendChild(li);
+        });
+      })
+      .catch(() => {
+        leaderboardListEl.innerHTML = '<li class="leaderboard-empty">Couldn\'t load the leaderboard.</li>';
+      });
+  }
+
+  // ---------------------------------------------------------------
+  // Score submission: requires a signed-in account. The Authorization
+  // header carries the ID token; the Lambda trusts the verified claims
+  // in it, not anything this code sends in the request body.
+  // ---------------------------------------------------------------
+  function submitScore(){
+    if(!apiReady){
+      scoreSubmitFeedbackEl.textContent = 'Leaderboard not configured yet.';
+      scoreSubmitFeedbackEl.className = 'score-submit-feedback err';
+      return;
+    }
+    if(!loadTokens()){
+      scoreSubmitFeedbackEl.textContent = 'Sign in above first, then submit.';
+      scoreSubmitFeedbackEl.className = 'score-submit-feedback err';
+      return;
+    }
+
+    submitScoreBtn.disabled = true;
+    scoreSubmitFeedbackEl.textContent = 'Submitting…';
+    scoreSubmitFeedbackEl.className = 'score-submit-feedback';
+
+    getValidIdToken()
+      .then(idToken => {
+        if(!idToken) throw new Error('Your session expired — please sign in again.');
+        return fetch(API_BASE + '/score', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+          body: JSON.stringify({ score: state.score, difficulty: state.level })
+        });
+      })
+      .then(res => res.json().then(body => ({ ok: res.ok, body: body })))
+      .then(result => {
+        if(!result.ok){
+          throw new Error((result.body && result.body.error) || 'submission failed');
+        }
+        scoreSubmitFeedbackEl.textContent = result.body.updated
+          ? 'Score submitted — new best!'
+          : 'Submitted — your best score is still ' + result.body.bestScore + '.';
+        scoreSubmitFeedbackEl.className = 'score-submit-feedback ok';
+        loadLeaderboard();
+      })
+      .catch(err => {
+        scoreSubmitFeedbackEl.textContent = 'Could not submit: ' + err.message;
+        scoreSubmitFeedbackEl.className = 'score-submit-feedback err';
+      })
+      .finally(() => { submitScoreBtn.disabled = false; });
+  }
+
+  submitScoreBtn.addEventListener('click', submitScore);
+
+  updateAuthUI();
+  loadLeaderboard();
   showScreen('screen-home');
 })();
 </script>

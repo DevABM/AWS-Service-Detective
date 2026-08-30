@@ -95,7 +95,7 @@ The design principle underneath all of it: the site itself stays a plain static 
 
 ---
 
-**Play it:** `<YOUR_WEBSITE_URL_HERE>`
-**Source code:** `<YOUR_GITHUB_REPO_URL_HERE>`
+**Play it:** `website`
+**Source code:** `Repo`
 
 *Built as a weekend project — three phases of static game, then four phases of turning it into a self-updating agent.*
